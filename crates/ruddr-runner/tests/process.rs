@@ -11,21 +11,22 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Output, Stdio};
 use std::time::{Duration, Instant};
 
+/// Finds the example in the profile directory above this test executable.
+/// Cargo's build-dir layout v2 (default since Cargo 1.100) runs tests from
+/// `<profile>/build/<pkg>/<hash>/out/` instead of `<profile>/deps/`; examples
+/// stay in `<profile>/examples/` under both layouts.
 fn example(name: &str) -> PathBuf {
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     let exe = std::env::current_exe().unwrap();
-    let path = exe
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("examples")
-        .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-    assert!(
-        path.exists(),
-        "missing {}; build it with `mbx test -p ruddr-runner`",
-        path.display()
-    );
-    path
+    exe.ancestors()
+        .map(|dir| dir.join("examples").join(&file))
+        .find(|path| path.exists())
+        .unwrap_or_else(|| {
+            panic!(
+                "missing examples/{file} above {}; build it with `mbx test -p ruddr-runner`",
+                exe.display()
+            )
+        })
 }
 
 struct Fixture {

@@ -11,20 +11,23 @@ use std::sync::Mutex;
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
+/// Finds the example in the profile directory above this test executable.
+/// Cargo's build-dir layout v2 (default since Cargo 1.100) runs tests from
+/// `<profile>/build/<pkg>/<hash>/out/` instead of `<profile>/deps/`; examples
+/// stay in `<profile>/examples/` under both layouts.
 fn fake_app_server() -> String {
+    let file = format!("fake_app_server{}", std::env::consts::EXE_SUFFIX);
     let exe = std::env::current_exe().unwrap();
     let path = exe
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("examples")
-        .join(format!("fake_app_server{}", std::env::consts::EXE_SUFFIX));
-    assert!(
-        path.exists(),
-        "missing {}; build it with `mbx test -p ruddr-runner`",
-        path.display()
-    );
+        .ancestors()
+        .map(|dir| dir.join("examples").join(&file))
+        .find(|path| path.exists())
+        .unwrap_or_else(|| {
+            panic!(
+                "missing examples/{file} above {}; build it with `mbx test -p ruddr-runner`",
+                exe.display()
+            )
+        });
     path.to_string_lossy().into_owned()
 }
 
