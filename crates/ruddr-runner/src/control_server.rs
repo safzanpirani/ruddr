@@ -178,17 +178,17 @@ fn remove_stale_socket(path: &std::path::Path) -> Result<()> {
 }
 
 fn is_temporary(error: &io::Error) -> bool {
-    if matches!(
-        error.kind(),
-        io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted | io::ErrorKind::ConnectionReset | io::ErrorKind::TimedOut
-    ) {
+    #[cfg(unix)]
+    if error
+        .raw_os_error()
+        .is_some_and(|code| [libc::EMFILE, libc::ENFILE, libc::ENOBUFS, libc::ENOMEM, libc::EPROTO].contains(&code))
+    {
         return true;
     }
-    #[cfg(unix)]
-    if let Some(code) = error.raw_os_error() {
-        return [libc::EMFILE, libc::ENFILE, libc::ENOBUFS, libc::ENOMEM, libc::EPROTO].contains(&code);
-    }
-    false
+    matches!(
+        error.kind(),
+        io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted | io::ErrorKind::ConnectionReset | io::ErrorKind::TimedOut
+    )
 }
 
 /// Sleeps up to `duration`, waking early when the server closes.
