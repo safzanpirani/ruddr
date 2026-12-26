@@ -453,9 +453,43 @@ fn last_agent_message_reads_only_the_latest_turn() {
             agent_message("final\n\nanswer"),
         ],
     );
-    assert_eq!(result::last_agent_message(&path.display().to_string()).unwrap(), "final\n\nanswer");
+    assert_eq!(
+        result::last_agent_message(&path.display().to_string(), "").unwrap(),
+        "final\n\nanswer"
+    );
     write_events(&path, &[started.clone(), agent_message("first answer"), started]);
-    assert_eq!(result::last_agent_message(&path.display().to_string()).unwrap(), "");
+    assert_eq!(result::last_agent_message(&path.display().to_string(), "").unwrap(), "");
+}
+
+#[test]
+fn result_ignores_sub_agent_threads() {
+    let root = Temp::new("result-threads");
+    let events = root.path().join("events.jsonl");
+    write_state(
+        root.path(),
+        json!({"pid": 1, "status": "completed", "threadId": "root", "eventsPath": events.display().to_string()}),
+    );
+    let started = |thread: &str| json!({"method": "turn/started", "params": {"threadId": thread, "turn": {"id": "t"}}});
+    let message = |thread: &str, text: &str| {
+        let mut event = agent_message(text);
+        event["params"]["threadId"] = json!(thread);
+        event
+    };
+    let answer = || {
+        let mut out = Vec::new();
+        result::run(&mut out, strings(&["--state-dir", &root.path().display().to_string()]), &always).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    let mut lines = vec![started("root"), message("root", "root answer"), message("child", "child answer")];
+    write_events(&events, &lines);
+    assert_eq!(answer(), "root answer\n");
+    lines.push(started("child"));
+    write_events(&events, &lines);
+    assert_eq!(answer(), "root answer\n");
+    // An event without a thread belongs to the run itself.
+    lines.push(agent_message("unmarked answer"));
+    write_events(&events, &lines);
+    assert_eq!(answer(), "unmarked answer\n");
 }
 
 #[test]

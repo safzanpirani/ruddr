@@ -98,11 +98,11 @@ pub fn collect_result(run: &RunRef, alive: Alive) -> RunResult {
         }
         return result;
     }
-    let events = match &view {
-        View::Run(state) => state.events_path.clone(),
-        View::Unreadable { .. } => String::new(),
+    let (events, thread) = match &view {
+        View::Run(state) => (state.events_path.as_str(), state.thread_id.as_deref().unwrap_or_default()),
+        View::Unreadable { .. } => ("", ""),
     };
-    match last_agent_message(&events) {
+    match last_agent_message(events, thread) {
         Err(error) => result.error = error.message,
         Ok(message) if message.is_empty() => result.error = "the latest turn produced no agent message".into(),
         Ok(message) => result.message = message,
@@ -111,8 +111,10 @@ pub fn collect_result(run: &RunRef, alive: Alive) -> RunResult {
 }
 
 /// Scans `events.jsonl` for the last completed `agentMessage` after the
-/// latest `turn/started`. Earlier turns' answers are not reported.
-pub fn last_agent_message(events_path: &str) -> Result<String> {
+/// latest `turn/started`. Earlier turns' answers are not reported, and
+/// neither are sub-agents', whose events carry a `threadId` other than
+/// `root_thread`.
+pub fn last_agent_message(events_path: &str, root_thread: &str) -> Result<String> {
     if events_path.is_empty() {
         return Err(Error::failed("state has no events path"));
     }
@@ -132,6 +134,10 @@ pub fn last_agent_message(events_path: &str) -> Result<String> {
         let Ok(event) = serde_json::from_slice::<serde_json::Value>(&line) else {
             continue;
         };
+        let thread = event.pointer("/params/threadId").and_then(|t| t.as_str()).unwrap_or("");
+        if !root_thread.is_empty() && !thread.is_empty() && thread != root_thread {
+            continue;
+        }
         let method = event.get("method").and_then(|m| m.as_str()).unwrap_or("");
         let item = event.pointer("/params/item");
         let text = item.and_then(|i| i.get("text")).and_then(|t| t.as_str()).unwrap_or("");
