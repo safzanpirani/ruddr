@@ -239,6 +239,33 @@ fn a_detached_startup_failure_reports_the_controller_stderr() {
 }
 
 #[test]
+fn a_detached_run_refuses_a_used_state_directory() {
+    let fx = Fixture::new();
+    let launch = || {
+        let launcher = fx
+            .command(&["--detach", "--prompt-file", &fx.path("prompt.md")], &["--complete-on-start"])
+            .spawn()
+            .unwrap();
+        wait_output(launcher, Duration::from_secs(20))
+    };
+    let first = launch();
+    assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
+    assert!(wait_dead(fx.wait_state(|s| s.status == Status::Completed).pid));
+    let done = state::read_state(&fx.state_dir()).unwrap();
+
+    std::fs::write(fx.path("prompt.md"), "another task").unwrap();
+    let second = launch();
+    let stderr = String::from_utf8_lossy(&second.stderr);
+    assert_eq!(second.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("already contains a Ruddr run with status completed; use a new --state-dir"),
+        "{stderr}"
+    );
+    assert!(second.stdout.is_empty(), "{}", String::from_utf8_lossy(&second.stdout));
+    assert_eq!(state::read_state(&fx.state_dir()).unwrap(), done);
+}
+
+#[test]
 fn prompts_can_come_from_stdin() {
     let fx = Fixture::new();
     let mut child = fx

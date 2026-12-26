@@ -1173,7 +1173,7 @@ fn a_detached_run_returns_once_the_controller_is_live() {
     .into_iter()
     .map(Into::into)
     .collect();
-    let startup = ruddr_runner::detach::start_detached_run(&fx.state_dir, &command, Duration::from_secs(10)).unwrap();
+    let startup = ruddr_runner::detach::start_detached_run(&fx.state_dir, "", &command, Duration::from_secs(10)).unwrap();
     assert_eq!(startup.status, Status::Active);
     assert!(startup.pid > 0);
     #[cfg(unix)]
@@ -1200,7 +1200,7 @@ fn a_detached_startup_crash_reports_its_stderr() {
     .into_iter()
     .map(Into::into)
     .collect();
-    let error = ruddr_runner::detach::start_detached_run(&fx.state_dir, &command, Duration::from_secs(10)).unwrap_err();
+    let error = ruddr_runner::detach::start_detached_run(&fx.state_dir, "", &command, Duration::from_secs(10)).unwrap_err();
     assert!(error.message.contains("provider binary not found"), "{error}");
 }
 

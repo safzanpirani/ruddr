@@ -80,7 +80,7 @@ pub fn run_command(args: Vec<String>) -> Result<()> {
         let mut command = vec![ruddr.into_os_string(), OsString::from("run")];
         let child = args::detached_child_args(&tokens, &cfg.prompt_file.to_string_lossy(), child_args.as_deref());
         command.extend(child.into_iter().map(OsString::from));
-        let startup = detach::start_detached_run(&cfg.state_dir, &command, detach::STARTUP_WINDOW)?;
+        let startup = detach::start_detached_run(&cfg.state_dir, &cfg.request_id, &command, detach::STARTUP_WINDOW)?;
         println!(
             "detached run: state-dir={} pid={} status={} address={}",
             startup.state_dir,

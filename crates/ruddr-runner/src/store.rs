@@ -23,6 +23,31 @@ const RUN_ARTIFACTS: &[&str] = &[
     ruddr_core::control::SOCKET_FILE,
 ];
 
+/// Fails when `state_dir` holds an earlier run or anything one left behind.
+pub fn refuse_used_dir(state_dir: &Path) -> Result<()> {
+    if std::fs::symlink_metadata(state_dir.join(state::STATE_FILE)).is_ok() {
+        return match state::read_state(state_dir) {
+            Ok(existing) => Err(Error::failed(format!(
+                "state directory already contains a Ruddr run with status {}; use a new --state-dir",
+                existing.status
+            ))),
+            Err(e) => Err(e.context("read existing state")),
+        };
+    }
+    for name in RUN_ARTIFACTS {
+        match std::fs::symlink_metadata(state_dir.join(name)) {
+            Ok(_) => {
+                return Err(Error::failed(format!(
+                    "state directory already contains Ruddr artifact {name}; use a new --state-dir"
+                )));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(Error::failed(format!("inspect state directory artifact {name}: {e}"))),
+        }
+    }
+    Ok(())
+}
+
 impl StateStore {
     /// Creates the 0700 state directory, refuses one that holds an earlier
     /// run, picks the control socket location, and claims the directory with
@@ -31,26 +56,7 @@ impl StateStore {
         let provider = ruddr_core::provider::Provider::parse(&cfg.provider)?;
         let state_dir = ruddr_core::paths::absolute(&cfg.state_dir);
         ruddr_core::fsutil::create_private_dir(&state_dir).map_err(|e| Error::failed(format!("create {}: {e}", state_dir.display())))?;
-        if std::fs::symlink_metadata(state_dir.join(state::STATE_FILE)).is_ok() {
-            return match state::read_state(&state_dir) {
-                Ok(existing) => Err(Error::failed(format!(
-                    "state directory already contains a Ruddr run with status {}; use a new --state-dir",
-                    existing.status
-                ))),
-                Err(e) => Err(e.context("read existing state")),
-            };
-        }
-        for name in RUN_ARTIFACTS {
-            match std::fs::symlink_metadata(state_dir.join(name)) {
-                Ok(_) => {
-                    return Err(Error::failed(format!(
-                        "state directory already contains Ruddr artifact {name}; use a new --state-dir"
-                    )));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(Error::failed(format!("inspect state directory artifact {name}: {e}"))),
-            }
-        }
+        refuse_used_dir(&state_dir)?;
         let (socket_path, socket_dir) = control_socket_location(&state_dir)?;
         let now = ruddr_core::time::now_rfc3339();
         let dir = |name: &str| state_dir.join(name).to_string_lossy().into_owned();

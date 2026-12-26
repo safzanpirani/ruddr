@@ -57,12 +57,17 @@ pub struct Startup {
 }
 
 /// Launches `command` (the program and its arguments) as a detached
-/// controller and waits up to `window` for it to report a state. A
-/// controller still starting when the window closes keeps running:
-/// retrying could create a second run.
-pub fn start_detached_run(state_dir: &Path, command: &[OsString], window: Duration) -> Result<Startup> {
+/// controller and waits up to `window` for it to report a state. A used
+/// state directory is refused before the launch, and a state another
+/// controller writes there meanwhile is not taken for this run's unless it
+/// carries the same `request_id`. A controller still starting when the
+/// window closes keeps running: retrying could create a second run.
+pub fn start_detached_run(state_dir: &Path, request_id: &str, command: &[OsString], window: Duration) -> Result<Startup> {
     let state_dir = ruddr_core::paths::absolute(state_dir);
     ruddr_core::fsutil::create_private_dir(&state_dir)?;
+    if request_id.is_empty() {
+        crate::store::refuse_used_dir(&state_dir)?;
+    }
     // Append: the TUI creates this log before launching `run --detach` and
     // captures the launcher's own stderr in it.
     let stderr_path = state_dir.join(LAUNCH_STDERR_FILE);
@@ -86,6 +91,7 @@ pub fn start_detached_run(state_dir: &Path, command: &[OsString], window: Durati
     }
     drop(stderr);
     let mut child = started.map_err(|e| Error::failed(format!("start detached run: {e}")))?;
+    let pid = i64::from(child.id());
     let exited = Arc::new(AtomicBool::new(false));
     let flag = exited.clone();
     std::thread::spawn(move || {
@@ -96,14 +102,23 @@ pub fn start_detached_run(state_dir: &Path, command: &[OsString], window: Durati
         &state_dir,
         &stderr_path,
         &exited,
+        |s| s.pid == pid || (!request_id.is_empty() && s.request_id.as_deref() == Some(request_id)),
         Instant::now() + window,
         Duration::from_millis(25),
     )
 }
 
 /// Polls `state.json` until the run is live or finished, the launched
-/// process exits, or `deadline` passes.
-pub fn wait_for_startup(state_dir: &Path, stderr_path: &Path, exited: &AtomicBool, deadline: Instant, tick: Duration) -> Result<Startup> {
+/// process exits, or `deadline` passes. A state that is not `ours` counts
+/// as none.
+pub fn wait_for_startup(
+    state_dir: &Path,
+    stderr_path: &Path,
+    exited: &AtomicBool,
+    ours: impl Fn(&state::RunState) -> bool,
+    deadline: Instant,
+    tick: Duration,
+) -> Result<Startup> {
     let startup = |s: &state::RunState| Startup {
         state_dir: s.state_dir.clone(),
         pid: s.pid,
@@ -111,8 +126,8 @@ pub fn wait_for_startup(state_dir: &Path, stderr_path: &Path, exited: &AtomicBoo
     };
     loop {
         let child_exited = exited.load(Ordering::SeqCst);
-        let read = state::read_state(state_dir);
-        if let Ok(current) = &read {
+        let read = state::read_state(state_dir).ok().filter(&ours);
+        if let Some(current) = &read {
             match current.status {
                 Status::Active | Status::Idle | Status::Completed => return Ok(startup(current)),
                 Status::Failed | Status::Interrupted => {
@@ -123,7 +138,7 @@ pub fn wait_for_startup(state_dir: &Path, stderr_path: &Path, exited: &AtomicBoo
         }
         if child_exited {
             // The controller may have persisted state just before exiting.
-            if let Ok(last) = state::read_state(state_dir)
+            if let Some(last) = state::read_state(state_dir).ok().filter(&ours)
                 && last.status == Status::Completed
             {
                 return Ok(startup(&last));
@@ -132,8 +147,8 @@ pub fn wait_for_startup(state_dir: &Path, stderr_path: &Path, exited: &AtomicBoo
         }
         if Instant::now() >= deadline {
             return Ok(match read {
-                Ok(current) => startup(&current),
-                Err(_) => Startup {
+                Some(current) => startup(&current),
+                None => Startup {
                     state_dir: state_dir.to_string_lossy().into_owned(),
                     pid: 0,
                     status: Status::Starting,
@@ -190,6 +205,7 @@ mod tests {
             &dir,
             &dir.join(LAUNCH_STDERR_FILE),
             &AtomicBool::new(false),
+            |_| true,
             Instant::now(),
             Duration::from_millis(1),
         )
@@ -202,10 +218,48 @@ mod tests {
     fn startup_errors_prefer_stderr() {
         let dir = TempDir::new("crash");
         let stderr = dir.join(LAUNCH_STDERR_FILE);
-        let error = wait_for_startup(&dir, &stderr, &AtomicBool::new(true), Instant::now(), Duration::from_millis(1)).unwrap_err();
+        let wait = || {
+            wait_for_startup(
+                &dir,
+                &stderr,
+                &AtomicBool::new(true),
+                |_| true,
+                Instant::now(),
+                Duration::from_millis(1),
+            )
+            .unwrap_err()
+        };
+        let error = wait();
         assert!(error.message.starts_with("run exited during startup (state dir"), "{error}");
         std::fs::write(&stderr, "provider binary not found\n").unwrap();
-        let error = wait_for_startup(&dir, &stderr, &AtomicBool::new(true), Instant::now(), Duration::from_millis(1)).unwrap_err();
+        let error = wait();
         assert!(error.message.starts_with("provider binary not found (state dir"), "{error}");
+    }
+
+    #[test]
+    fn another_controllers_state_is_not_this_launch() {
+        let dir = TempDir::new("foreign");
+        let stderr = dir.join(LAUNCH_STDERR_FILE);
+        std::fs::write(&stderr, "state directory was claimed by another Ruddr run\n").unwrap();
+        let run: state::RunState = serde_json::from_value(serde_json::json!({
+            "version": state::STATE_VERSION, "pid": 7, "status": Status::Active, "stateDir": &*dir,
+            "startedAt": "2026-10-07T00:00:00Z", "updatedAt": "2026-10-07T00:00:00Z",
+        }))
+        .unwrap();
+        state::persist_state(&run).unwrap();
+        let wait = |pid: i64, exited: bool| {
+            wait_for_startup(
+                &dir,
+                &stderr,
+                &AtomicBool::new(exited),
+                |s| s.pid == pid,
+                Instant::now(),
+                Duration::from_millis(1),
+            )
+        };
+        assert_eq!(wait(7, false).unwrap().status, Status::Active);
+        let error = wait(8, true).unwrap_err();
+        assert!(error.message.starts_with("state directory was claimed"), "{error}");
+        assert_eq!(wait(8, false).unwrap().status, Status::Starting);
     }
 }
